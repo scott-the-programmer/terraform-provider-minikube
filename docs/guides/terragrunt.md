@@ -51,4 +51,3 @@ terragrunt init
 terragrunt plan
 terragrunt apply
 ```
-

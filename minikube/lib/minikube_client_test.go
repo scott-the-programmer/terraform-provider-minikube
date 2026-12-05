@@ -8,9 +8,40 @@ import (
 	"testing"
 
 	gomock "github.com/golang/mock/gomock"
+	"k8s.io/minikube/pkg/libmachine/drivers/fakedriver"
+	"k8s.io/minikube/pkg/libmachine/host"
+	"k8s.io/minikube/pkg/libmachine/state"
 	"k8s.io/minikube/pkg/minikube/config"
+	"k8s.io/minikube/pkg/minikube/node"
 	_ "k8s.io/minikube/pkg/minikube/registry/drvs"
 )
+
+func TestMinikubeClientStartReusesControlPlaneIP(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	runner := NewMockCluster(ctrl)
+	const wantIP = "192.168.49.2"
+	machine := &host.Host{
+		Driver: &fakedriver.Driver{MockState: state.Running, MockIP: wantIP},
+	}
+	runner.EXPECT().Provision(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, true, nil, machine, nil)
+	runner.EXPECT().Start(gomock.Any()).Do(func(starter node.Starter) {
+		controlPlane, err := config.ControlPlane(*starter.Cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if controlPlane.IP != wantIP || starter.Node.IP != wantIP {
+			t.Errorf("control-plane IP = %q, starter node IP = %q, want %q", controlPlane.IP, starter.Node.IP, wantIP)
+		}
+	}).Return(nil, nil)
+	client := NewMinikubeClient(MinikubeClientConfig{
+		ClusterConfig: &config.ClusterConfig{Driver: Docker, Nodes: []config.Node{{ControlPlane: true}}},
+		ClusterName:   "cluster",
+		Nodes:         1,
+	}, MinikubeClientDeps{Node: runner, Downloader: getDownloadSuccess(ctrl)})
+	if _, err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestMinikubeClientStartReportsAddonFailure(t *testing.T) {
 	ctrl := gomock.NewController(t)

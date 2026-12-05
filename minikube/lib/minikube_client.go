@@ -13,6 +13,7 @@ import (
 	cmdcfg "k8s.io/minikube/cmd/minikube/cmd/config"
 	"k8s.io/minikube/pkg/libmachine/ssh"
 	"k8s.io/minikube/pkg/minikube/config"
+	"k8s.io/minikube/pkg/minikube/driver"
 	"k8s.io/minikube/pkg/minikube/kubeconfig"
 	"k8s.io/minikube/pkg/minikube/localpath"
 	"k8s.io/minikube/pkg/minikube/node"
@@ -172,6 +173,23 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	primary := &e.clusterConfig.Nodes[0]
+	// Minikube leaves the node IP untouched when it reuses a running machine.
+	// Restore it before Minikube uses the node to generate kubeadm's certSANs.
+	if preExists && primary.IP == "" {
+		ip, err := host.Driver.GetIP()
+		if err != nil {
+			return nil, fmt.Errorf("get IP for existing control-plane node in %q: %w", e.clusterName, err)
+		}
+		if ip == "" {
+			return nil, fmt.Errorf("existing control-plane node in %q has no IP address", e.clusterName)
+		}
+		if ip == "127.0.0.1" && driver.IsQEMU(e.clusterConfig.Driver) {
+			// The QEMU user network exposes loopback on the host.
+			ip = "10.0.2.15"
+		}
+		primary.IP = ip
+	}
 	starter := node.Starter{
 		Runner:         mRunner,
 		PreExists:      preExists,
@@ -179,7 +197,7 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 		MachineAPI:     mAPI,
 		Host:           host,
 		Cfg:            e.clusterConfig,
-		Node:           &e.clusterConfig.Nodes[0],
+		Node:           primary,
 		ExistingAddons: e.clusterConfig.Addons,
 	}
 

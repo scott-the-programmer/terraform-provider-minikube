@@ -51,3 +51,15 @@ terragrunt init
 terragrunt plan
 terragrunt apply
 ```
+
+## Terragrunt Stacks
+
+Keep the source directories for your units outside the stack directory. If the source units live under the stack directory, Terragrunt can discover both the source and generated units and apply them with separate state files against the same Minikube profile.
+
+To target only the generated units in a stack that uses the default `.terragrunt-stack` directory, run:
+
+```shell
+terragrunt stack run apply --filter './.terragrunt-stack/**'
+```
+
+If kubeadm still reports `x509: cannot parse IP address of length 0` after you fix duplicate discovery, the profile may already contain a malformed API server certificate. Recreate the affected Minikube profile before applying again.

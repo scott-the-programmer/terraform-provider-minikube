@@ -13,6 +13,7 @@ import (
 	cmdcfg "k8s.io/minikube/cmd/minikube/cmd/config"
 	"k8s.io/minikube/pkg/libmachine/ssh"
 	"k8s.io/minikube/pkg/minikube/config"
+	"k8s.io/minikube/pkg/minikube/driver"
 	"k8s.io/minikube/pkg/minikube/kubeconfig"
 	"k8s.io/minikube/pkg/minikube/localpath"
 	"k8s.io/minikube/pkg/minikube/node"
@@ -172,6 +173,12 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	primary := &e.clusterConfig.Nodes[0]
+	if err := restoreExistingControlPlaneIP(primary, preExists, func() (string, error) {
+		return host.Driver.GetIP()
+	}, e.clusterConfig.Driver, e.clusterName); err != nil {
+		return nil, err
+	}
 	starter := node.Starter{
 		Runner:         mRunner,
 		PreExists:      preExists,
@@ -179,7 +186,7 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 		MachineAPI:     mAPI,
 		Host:           host,
 		Cfg:            e.clusterConfig,
-		Node:           &e.clusterConfig.Nodes[0],
+		Node:           primary,
 		ExistingAddons: e.clusterConfig.Addons,
 	}
 
@@ -205,6 +212,24 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 	}
 
 	return kc, nil
+}
+
+func restoreExistingControlPlaneIP(primary *config.Node, preExists bool, getIP func() (string, error), driverName, clusterName string) error {
+	if !preExists || primary.IP != "" {
+		return nil
+	}
+	ip, err := getIP()
+	if err != nil {
+		return fmt.Errorf("get IP for existing control-plane node in %q: %w", clusterName, err)
+	}
+	if ip == "" {
+		return fmt.Errorf("existing control-plane node in %q has no IP address", clusterName)
+	}
+	if ip == "127.0.0.1" && driver.IsQEMU(driverName) {
+		ip = "10.0.2.15"
+	}
+	primary.IP = ip
+	return nil
 }
 
 func (e *MinikubeClient) addHANodes(cc *config.ClusterConfig) (*config.ClusterConfig, error) {

@@ -8,9 +8,86 @@ import (
 	"testing"
 
 	gomock "github.com/golang/mock/gomock"
+	"k8s.io/minikube/pkg/libmachine/drivers/fakedriver"
+	"k8s.io/minikube/pkg/libmachine/host"
+	"k8s.io/minikube/pkg/libmachine/state"
 	"k8s.io/minikube/pkg/minikube/config"
+	"k8s.io/minikube/pkg/minikube/node"
 	_ "k8s.io/minikube/pkg/minikube/registry/drvs"
 )
+
+func TestRestoreExistingControlPlaneIP(t *testing.T) {
+	getIPError := errors.New("driver IP lookup failed")
+	tests := []struct {
+		name       string
+		preExists  bool
+		initialIP  string
+		ip         string
+		ipErr      error
+		driverName string
+		wantIP     string
+		wantErr    string
+		wantLookup bool
+	}{
+		{name: "new node is unchanged", ip: "192.168.49.2"},
+		{name: "configured IP is unchanged", preExists: true, initialIP: "192.168.49.3", ip: "192.168.49.2", wantIP: "192.168.49.3"},
+		{name: "restores existing node IP", preExists: true, ip: "192.168.49.2", wantIP: "192.168.49.2", wantLookup: true},
+		{name: "reports lookup error", preExists: true, ipErr: getIPError, wantErr: `get IP for existing control-plane node in "cluster": driver IP lookup failed`, wantLookup: true},
+		{name: "reports empty IP", preExists: true, wantErr: `existing control-plane node in "cluster" has no IP address`, wantLookup: true},
+		{name: "maps QEMU loopback", preExists: true, ip: "127.0.0.1", driverName: "qemu", wantIP: "10.0.2.15", wantLookup: true},
+		{name: "preserves non-QEMU loopback", preExists: true, ip: "127.0.0.1", driverName: "docker", wantIP: "127.0.0.1", wantLookup: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primary := &config.Node{IP: tt.initialIP}
+			lookedUp := false
+			err := restoreExistingControlPlaneIP(primary, tt.preExists, func() (string, error) {
+				lookedUp = true
+				return tt.ip, tt.ipErr
+			}, tt.driverName, "cluster")
+			if lookedUp != tt.wantLookup {
+				t.Errorf("IP lookup called = %t, want %t", lookedUp, tt.wantLookup)
+			}
+			if primary.IP != tt.wantIP {
+				t.Errorf("node IP = %q, want %q", primary.IP, tt.wantIP)
+			}
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+			} else if err == nil || err.Error() != tt.wantErr {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestMinikubeClientStartReusesControlPlaneIP(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	runner := NewMockCluster(ctrl)
+	const wantIP = "192.168.49.2"
+	machine := &host.Host{
+		Driver: &fakedriver.Driver{MockState: state.Running, MockIP: wantIP},
+	}
+	runner.EXPECT().Provision(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, true, nil, machine, nil)
+	runner.EXPECT().Start(gomock.Any()).Do(func(starter node.Starter) {
+		controlPlane, err := config.ControlPlane(*starter.Cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if controlPlane.IP != wantIP || starter.Node.IP != wantIP {
+			t.Errorf("control-plane IP = %q, starter node IP = %q, want %q", controlPlane.IP, starter.Node.IP, wantIP)
+		}
+	}).Return(nil, nil)
+	client := NewMinikubeClient(MinikubeClientConfig{
+		ClusterConfig: &config.ClusterConfig{Driver: Docker, Nodes: []config.Node{{ControlPlane: true}}},
+		ClusterName:   "cluster",
+		Nodes:         1,
+	}, MinikubeClientDeps{Node: runner, Downloader: getDownloadSuccess(ctrl)})
+	if _, err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestMinikubeClientStartReportsAddonFailure(t *testing.T) {
 	ctrl := gomock.NewController(t)

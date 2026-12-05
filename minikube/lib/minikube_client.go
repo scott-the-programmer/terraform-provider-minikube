@@ -174,21 +174,10 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 		return nil, err
 	}
 	primary := &e.clusterConfig.Nodes[0]
-	// Minikube leaves the node IP untouched when it reuses a running machine.
-	// Restore it before Minikube uses the node to generate kubeadm's certSANs.
-	if preExists && primary.IP == "" {
-		ip, err := host.Driver.GetIP()
-		if err != nil {
-			return nil, fmt.Errorf("get IP for existing control-plane node in %q: %w", e.clusterName, err)
-		}
-		if ip == "" {
-			return nil, fmt.Errorf("existing control-plane node in %q has no IP address", e.clusterName)
-		}
-		if ip == "127.0.0.1" && driver.IsQEMU(e.clusterConfig.Driver) {
-			// The QEMU user network exposes loopback on the host.
-			ip = "10.0.2.15"
-		}
-		primary.IP = ip
+	if err := restoreExistingControlPlaneIP(primary, preExists, func() (string, error) {
+		return host.Driver.GetIP()
+	}, e.clusterConfig.Driver, e.clusterName); err != nil {
+		return nil, err
 	}
 	starter := node.Starter{
 		Runner:         mRunner,
@@ -223,6 +212,24 @@ func (e *MinikubeClient) Start() (*kubeconfig.Settings, error) {
 	}
 
 	return kc, nil
+}
+
+func restoreExistingControlPlaneIP(primary *config.Node, preExists bool, getIP func() (string, error), driverName, clusterName string) error {
+	if !preExists || primary.IP != "" {
+		return nil
+	}
+	ip, err := getIP()
+	if err != nil {
+		return fmt.Errorf("get IP for existing control-plane node in %q: %w", clusterName, err)
+	}
+	if ip == "" {
+		return fmt.Errorf("existing control-plane node in %q has no IP address", clusterName)
+	}
+	if ip == "127.0.0.1" && driver.IsQEMU(driverName) {
+		ip = "10.0.2.15"
+	}
+	primary.IP = ip
+	return nil
 }
 
 func (e *MinikubeClient) addHANodes(cc *config.ClusterConfig) (*config.ClusterConfig, error) {
